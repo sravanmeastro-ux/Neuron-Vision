@@ -1,8 +1,8 @@
-# GPU worker image.
+# GPU worker image. Built from apps/worker (see docker-compose.yml).
+# Needs the NVIDIA container toolkit on the host (`--gpus all`).
 #
-# Not used by docker-compose.yml - that file is local dev infrastructure only.
-# This is for deploying onto the GPU box, where it needs `--gpus all` and the
-# NVIDIA container toolkit installed on the host.
+#   docker compose up -d --build
+#   docker build -t neuronvision-worker .
 
 FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
@@ -28,8 +28,10 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
 WORKDIR /app
 
 # Dependencies before source, so editing worker code does not invalidate the
-# layer that took ten minutes to build.
+# layer that took ten minutes to build. A stub package is enough for
+# `pip install -e`; the real `worker/` tree is copied after.
 COPY pyproject.toml ./
+RUN mkdir -p worker && printf '"""pkg"""\n' > worker/__init__.py
 RUN python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
     && python3 -m pip install --no-cache-dir -e ".[gpu]"
 

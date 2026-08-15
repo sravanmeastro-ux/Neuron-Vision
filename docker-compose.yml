@@ -1,8 +1,10 @@
-# Local test stack: Postgres, Redis, MinIO, and the Next.js web app.
-# The GPU worker is NOT run here - it runs natively on the GPU box (see apps/worker/README.md).
+# Local test stack: Postgres, Redis, MinIO, the Next.js web app, and the GPU worker.
 #
 # DEV_AUTH_BYPASS is on in the web image. Every visitor is the same fully-credited
 # account. Do not put this stack on a public URL.
+#
+# The worker image needs the NVIDIA Container Toolkit. Weights are bind-mounted
+# from apps/worker/models (not baked into the image).
 #
 # Host ports are offset from the defaults (5433, 6380) so this stack can run
 # alongside another project already holding 5432/6379. Override per machine:
@@ -95,7 +97,7 @@ services:
       S3_ENDPOINT: http://minio:9000
       S3_FORCE_PATH_STYLE: "true"
       DEV_AUTH_BYPASS: "true"
-      WORKER_BASE_URL: ${WORKER_BASE_URL:-http://host.docker.internal:8000}
+      WORKER_BASE_URL: http://worker:8000
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -109,6 +111,72 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      worker:
+        condition: service_healthy
+
+  # FastAPI front door. Accepts jobs from web; does not touch the GPU itself.
+  worker:
+    build:
+      context: ./apps/worker
+      dockerfile: Dockerfile
+    image: neuronvision-worker
+    container_name: neuronvision-worker
+    restart: unless-stopped
+    gpus: all
+    env_file:
+      - apps/worker/.env
+    environment:
+      DATABASE_URL: postgresql://neuronvision:neuronvision@postgres:5432/neuronvision
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT: http://minio:9000
+      MODELS_DIR: /app/models
+      WORKSPACE_DIR: /app/workspace
+    ports:
+      - "${WORKER_PORT:-8000}:8000"
+    volumes:
+      - ./apps/worker/models:/app/models
+      - ./apps/worker/workspace:/app/workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  # RQ consumer: the process that actually runs Wan on the GPU. Same image as
+  # worker. CUDA OOM kills this process, so restart is required.
+  worker-consumer:
+    build:
+      context: ./apps/worker
+      dockerfile: Dockerfile
+    image: neuronvision-worker
+    container_name: neuronvision-worker-consumer
+    restart: unless-stopped
+    gpus: all
+    env_file:
+      - apps/worker/.env
+    environment:
+      DATABASE_URL: postgresql://neuronvision:neuronvision@postgres:5432/neuronvision
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT: http://minio:9000
+      MODELS_DIR: /app/models
+      WORKSPACE_DIR: /app/workspace
+    volumes:
+      - ./apps/worker/models:/app/models
+      - ./apps/worker/workspace:/app/workspace
+    depends_on:
+      worker:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["python3", "-m", "worker.consumer"]
+    healthcheck:
+      disable: true
 
 volumes:
   postgres_data:

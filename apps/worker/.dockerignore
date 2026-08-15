@@ -1,0 +1,17 @@
+# Build context is apps/worker. Weights and venvs must never enter the image.
+.venv/
+venv/
+models/
+vendor/
+workspace/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
