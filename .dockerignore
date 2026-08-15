@@ -1,0 +1,30 @@
+# Build context for apps/web/Dockerfile (built from the repo root, so the
+# npm workspace lockfile is visible). Keep this tight - apps/worker alone
+# carries 69GB+ of vendored models that must never enter a build context.
+
+apps/worker/
+apps/web/.venv/
+
+**/node_modules/
+**/.next/
+**/.turbo/
+
+.git/
+docs/
+
+# Env files - secrets are injected at deploy time, never baked into the image.
+#
+# Bare patterns here (e.g. `.env`) only match at the context ROOT - unlike
+# .gitignore, dockerignore is not recursive by default. apps/web/.env leaked
+# into an image build before these got the **/ prefix; don't drop it again.
+**/.env
+**/.env.*
+!**/.env.example
+
+*.tsbuildinfo
+*.log
+.DS_Store
+Thumbs.db
+
+.vscode/
+.idea/

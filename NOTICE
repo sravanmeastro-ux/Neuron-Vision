@@ -1,0 +1,42 @@
+NeuronVision
+Third-party components and attribution.
+
+--------------------------------------------------------------------------------
+ANT-1 video generation engine
+--------------------------------------------------------------------------------
+
+The model presented in this product as "ANT-1" runs on the Wan 2.2 A14B
+open-weight checkpoints published by Wan-AI (Alibaba):
+
+    Wan-AI/Wan2.2-T2V-A14B-Diffusers    text-to-video
+    Wan-AI/Wan2.2-I2V-A14B-Diffusers    image-to-video
+
+    Licensed under the Apache License, Version 2.0.
+    https://www.apache.org/licenses/LICENSE-2.0
+
+ANT-1 is a product name for how this service packages and serves those weights.
+It is not a claim of authorship over them, and no modification is made to the
+weights themselves - the accelerators applied at load time (fp8 weight-only
+quantization, transformer output caching, attention kernel selection) sit on top
+of the official checkpoints rather than replacing them. `WAN_ALLOW_THIRD_PARTY_
+WEIGHTS` in the worker refuses to load a checkpoint from any other publisher
+unless it is explicitly set, so this statement stays true by construction.
+
+Throughout the source tree the engine is still called Wan 2.2: the `WAN22`
+model kind, the `wan22` worker backend, the `WAN_*` settings and the job records
+in the database. Only the strings a user reads are branded, so any rendered
+asset can be traced back to the weights that produced it.
+
+--------------------------------------------------------------------------------
+Other components
+--------------------------------------------------------------------------------
+
+Wan2.2-Lightning step-distillation LoRAs - lightx2v
+    Optional, disabled by default (see WAN_LIGHTNING).
+
+Falconsai/nsfw_image_detection - used by the moderation stage.
+
+FaceFusion - vendored under apps/worker/vendor/facefusion, under its own terms.
+
+Python and JavaScript dependencies carry their own licenses; see
+apps/worker/pyproject.toml and the package manifests under apps/web.

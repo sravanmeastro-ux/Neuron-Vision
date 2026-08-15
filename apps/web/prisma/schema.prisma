@@ -1,0 +1,237 @@
+// NeuronVision data model.
+//
+// The GPU worker reads and writes these same tables directly (via SQLAlchemy in
+// apps/worker/worker/db.py), so any schema change here must be mirrored there.
+// The worker is the ONLY writer of Job.status once a job leaves QUEUED - the web
+// app just reads it. This avoids races between the two services.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  // External auth provider subject (Clerk user id). Nullable until Phase 2 auth lands.
+  authId    String?  @unique @map("auth_id")
+  email     String   @unique
+  // Denormalized cache of the CreditTransaction ledger sum. The ledger is the
+  // source of truth; this column exists so job submission can check balance in
+  // one indexed read instead of aggregating the whole ledger.
+  creditBalance Int  @default(0) @map("credit_balance")
+  // Stripe customer id, set on first checkout.
+  stripeCustomerId String? @unique @map("stripe_customer_id")
+  // Active Stripe subscription, if any. The tier is derived from it and is
+  // reset to FREE when it lapses, so a cancelled plan cannot keep granting the
+  // duration entitlement it used to.
+  stripeSubscriptionId String? @unique @map("stripe_subscription_id")
+  // End of the paid period. Read to decide whether a subscription that Stripe
+  // has stopped telling us about is still live.
+  currentPeriodEnd DateTime? @map("current_period_end")
+  tier      UserTier @default(FREE)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  jobs         Job[]
+  assets       Asset[]
+  transactions CreditTransaction[]
+
+  @@map("users")
+}
+
+// The plan an account is on. FREE is not a purchasable plan - it is what an
+// account is before it has ever paid, and it is capped at the engine's own
+// single-pass clip length.
+enum UserTier {
+  FREE
+  STARTER
+  CREATOR
+  STUDIO
+
+  @@map("user_tier")
+}
+
+model Asset {
+  id       String    @id @default(cuid())
+  userId   String    @map("user_id")
+  kind     AssetKind
+  // Object storage key (R2/S3). Never a public URL - URLs are presigned on demand.
+  storageKey String  @map("storage_key")
+  mimeType   String  @map("mime_type")
+  sizeBytes  Int?    @map("size_bytes")
+  // Populated for video assets after ffprobe in the worker's postprocess stage.
+  durationSeconds Float? @map("duration_seconds")
+  width      Int?
+  height     Int?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  jobsAsReferenceImage Job[] @relation("JobReferenceImage")
+  jobsAsOutput         Job[] @relation("JobOutput")
+  jobsAsThumbnail      Job[] @relation("JobThumbnail")
+
+  @@index([userId, createdAt])
+  @@map("assets")
+}
+
+enum AssetKind {
+  UPLOAD_VIDEO
+  UPLOAD_IMAGE
+  OUTPUT_VIDEO
+  THUMBNAIL
+
+  @@map("asset_kind")
+}
+
+model Job {
+  id     String    @id @default(cuid())
+  userId String    @map("user_id")
+  status JobStatus @default(UPLOADED)
+  model  ModelKind
+
+  prompt         String
+  negativePrompt String? @map("negative_prompt")
+  // Persisted so "generate again" from the gallery reproduces a shot exactly.
+  // Null means the worker picks one at random.
+  seed           Int?
+  // Requested length. Snapped to a length the VAE can decode (4n+1 frames at
+  // 24fps), so the delivered clip may be a fraction of a second longer.
+  durationSeconds Float       @default(5) @map("duration_seconds")
+  aspectRatio     AspectRatio @default(LANDSCAPE) @map("aspect_ratio")
+  resolution      Resolution  @default(HD) @map("resolution")
+
+  // Optional first-frame conditioning image. Null means text-to-video: the
+  // model invents the opening frame itself instead of starting from a photo.
+  referenceImageId String? @map("reference_image_id")
+  outputAssetId     String? @map("output_asset_id")
+  thumbnailAssetId  String? @map("thumbnail_asset_id")
+
+  creditsReserved Int  @default(0) @map("credits_reserved")
+  creditsSettled  Boolean @default(false) @map("credits_settled")
+
+  errorMessage String?    @map("error_message")
+  errorKind    ErrorKind? @map("error_kind")
+  attempts     Int        @default(0)
+
+  // Abuse-investigation audit trail, written at submission time. Only set
+  // when the job carries a reference image - a pure text prompt has no
+  // likeness to consent to.
+  submittedIp String? @map("submitted_ip")
+  consentedAt DateTime? @map("consented_at")
+
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  // Set when the worker picks the job up. The reaper uses this plus a timeout
+  // to detect jobs orphaned by a worker crash.
+  heartbeatAt DateTime? @map("heartbeat_at")
+
+  user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  referenceImage Asset? @relation("JobReferenceImage", fields: [referenceImageId], references: [id])
+  outputAsset    Asset? @relation("JobOutput", fields: [outputAssetId], references: [id])
+  thumbnailAsset Asset? @relation("JobThumbnail", fields: [thumbnailAssetId], references: [id])
+
+  events       JobEvent[]
+  transactions CreditTransaction[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@map("jobs")
+}
+
+enum JobStatus {
+  UPLOADED
+  QUEUED
+  GENERATING
+  POST_PROCESSING
+  DONE
+  FAILED
+  CANCELLED
+
+  @@map("job_status")
+}
+
+// Single-model product for now. The enum and the worker's backend registry are
+// kept so a second engine can be added without a migration touching every job.
+enum ModelKind {
+  WAN22
+
+  @@map("model_kind")
+}
+
+// Concrete pixel dimensions are resolved in the worker, which snaps the long
+// edge to a multiple of 16.
+enum AspectRatio {
+  LANDSCAPE // 16:9
+  PORTRAIT  // 9:16
+  SQUARE    // 1:1
+
+  @@map("aspect_ratio")
+}
+
+// Short-edge pixel target; the worker derives the long edge from AspectRatio.
+enum Resolution {
+  SD // 480p short edge - faster
+  HD // 720p short edge - the model's native training resolution
+
+  @@map("resolution")
+}
+
+// TRANSIENT failures are auto-retried with backoff and do NOT refund until
+// retries are exhausted. PERMANENT failures refund immediately and never retry.
+enum ErrorKind {
+  TRANSIENT
+  PERMANENT
+
+  @@map("error_kind")
+}
+
+model JobEvent {
+  id         String     @id @default(cuid())
+  jobId      String     @map("job_id")
+  fromStatus JobStatus? @map("from_status")
+  toStatus   JobStatus  @map("to_status")
+  message    String?
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, createdAt])
+  @@map("job_events")
+}
+
+// Append-only ledger. Never UPDATE a row here - correct mistakes with a new
+// offsetting row so the history stays auditable against Stripe.
+model CreditTransaction {
+  id     String            @id @default(cuid())
+  userId String            @map("user_id")
+  jobId  String?           @map("job_id")
+  delta  Int
+  reason CreditReason
+  // Stripe payment intent / checkout session id for PURCHASE rows.
+  externalRef String?      @map("external_ref")
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@unique([externalRef, reason])
+  @@map("credit_transactions")
+}
+
+enum CreditReason {
+  PURCHASE
+  JOB_RESERVE
+  JOB_REFUND
+  JOB_SETTLE
+  GRANT
+
+  @@map("credit_reason")
+}

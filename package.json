@@ -1,0 +1,22 @@
+{
+  "name": "neuronvision",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prompt-first video generation, self-hosted on your own GPU, powered by Wan 2.2",
+  "workspaces": [
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=apps/web",
+    "start": "npm run start --workspace=apps/web",
+    "lint": "npm run lint --workspace=apps/web",
+    "db:generate": "npm run db:generate --workspace=apps/web",
+    "db:migrate": "npm run db:migrate --workspace=apps/web",
+    "db:studio": "npm run db:studio --workspace=apps/web",
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down",
+    "worker:dev": "cd apps/worker && .venv/Scripts/python -m uvicorn worker.main:app --port 8000",
+    "worker:queue": "cd apps/worker && .venv/Scripts/python -m worker.consumer"
+  }
+}

@@ -1,0 +1,86 @@
+[project]
+name = "neuronvision-worker"
+version = "0.1.0"
+description = "GPU pipeline worker: text/image-to-video generation (Wan 2.2)"
+# Pinned below 3.13 because the ML stack (torch, diffusers) still lags on the
+# newest interpreters. The GPU box should run 3.11 or 3.12.
+requires-python = ">=3.11,<3.13"
+
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "rq>=2.0.0",
+    "redis>=5.2.0",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2.3",
+    "boto3>=1.35.0",
+    "httpx>=0.28.0",
+    "python-multipart>=0.0.17",
+    "structlog>=24.4.0",
+]
+
+[project.optional-dependencies]
+# Installed only on the GPU box. Kept out of the base set so the API layer, the
+# tests, and the reaper all run on a machine without CUDA.
+gpu = [
+    "torch>=2.5.0",
+    "torchvision>=0.20.0",
+    "nvidia-ml-py>=12.560.30",
+    # Both video models load through diffusers - no vendored repos, no ComfyUI.
+    "diffusers>=0.36.0",
+    "transformers>=4.46.0",
+    "accelerate>=1.1.0",
+    "sentencepiece>=0.2.0",
+    # diffusers' export_to_video needs imageio, and falls back to OpenCV when
+    # it is absent. Both are declared because the failure only surfaces after a
+    # full render has already been paid for on the GPU.
+    "imageio>=2.36.0",
+    "imageio-ffmpeg>=0.5.1",
+    # headless: the server has no display, and the GUI build pulls in Qt.
+    "opencv-python-headless>=4.10.0",
+    # Arrives transitively via torchvision today, but the moderation gate opens
+    # uploads with it directly. Declared so a transitive drop fails at install
+    # rather than at the first image-conditioned job.
+    "pillow>=10.4.0",
+    # fp8/int8 weight-only quantization. Not optional: a 14B A14B expert is
+    # ~28GB in bf16 and there are two of them, against 24GB of VRAM.
+    "torchao>=0.7.0",
+    # torch.compile's GPU backend. Inductor generates Triton kernels, so
+    # without this `WAN_COMPILE=true` cannot do anything. The Windows wheels
+    # live in a separate distribution from the Linux `triton`.
+    "triton-windows>=3.2.0 ; sys_platform == 'win32'",
+    "triton>=3.2.0 ; sys_platform != 'win32'",
+    # Quantized attention kernels, ~1.4-1.7x on the attention that dominates a
+    # video transformer. Needs compiling and may not build on Windows; the
+    # backend falls back to cuDNN with a warning when it is absent, so a failed
+    # install costs speed rather than renders.
+    "sageattention>=2.0.0",
+    # A/B quality gate - see scripts/ab_quality.py. SSIM against an
+    # unaccelerated reference is how "visually indistinguishable" is checked
+    # rather than asserted.
+    "scikit-image>=0.24.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["worker*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

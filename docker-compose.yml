@@ -1,0 +1,116 @@
+# Local test stack: Postgres, Redis, MinIO, and the Next.js web app.
+# The GPU worker is NOT run here - it runs natively on the GPU box (see apps/worker/README.md).
+#
+# DEV_AUTH_BYPASS is on in the web image. Every visitor is the same fully-credited
+# account. Do not put this stack on a public URL.
+#
+# Host ports are offset from the defaults (5433, 6380) so this stack can run
+# alongside another project already holding 5432/6379. Override per machine:
+#   POSTGRES_PORT=5432 docker compose up -d --build
+# Container-internal ports are unchanged, so nothing inside the network cares.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: neuronvision-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: neuronvision
+      POSTGRES_PASSWORD: neuronvision
+      POSTGRES_DB: neuronvision
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neuronvision"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: neuronvision-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # S3-compatible storage for local dev. In production this is Cloudflare R2.
+  minio:
+    image: minio/minio:latest
+    container_name: neuronvision-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: neuronvision
+      MINIO_ROOT_PASSWORD: neuronvision
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Creates the bucket on first boot so presigned uploads work immediately.
+  #
+  # No `mc anonymous set download` here: the bucket stays private. Every read
+  # in this app goes through presignDownload() (expiring, revocable, scoped to
+  # one object), so a public-read policy would only add exposure - anyone who
+  # ever saw a storage key (a log line, a browser history entry) could pull
+  # that object forever, bypassing expiry entirely. Reference portraits and
+  # face-swap output are exactly the content this app has no business leaving
+  # world-readable.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 neuronvision neuronvision;
+      mc mb --ignore-existing local/neuronvision;
+      exit 0;
+      "
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: neuronvision-web
+    restart: unless-stopped
+    env_file:
+      - apps/web/.env
+    environment:
+      DATABASE_URL: postgresql://neuronvision:neuronvision@postgres:5432/neuronvision
+      S3_ENDPOINT: http://minio:9000
+      S3_FORCE_PATH_STYLE: "true"
+      DEV_AUTH_BYPASS: "true"
+      WORKER_BASE_URL: ${WORKER_BASE_URL:-http://host.docker.internal:8000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
