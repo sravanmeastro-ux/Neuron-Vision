@@ -67,10 +67,10 @@ class Settings(BaseSettings):
     # GPU. See queue.timeout_for.
     job_timeout_slack: float = Field(default=1.5)
 
-    # --- Wan 2.2 ---
-    # The 27B mixture-of-experts pair, 14B active per step. Only fits on a 24GB
-    # card with `wan_quantization` on - see the note there.
-    wan_task: str = Field(default="a14B")
+    # --- Wan ---
+    # fusionx-14B: Wan 2.1 14B dense transformer + FusionX LoRA (default).
+    # a14B: Wan 2.2 mixture-of-experts pair, 14B active per step.
+    wan_task: str = Field(default="fusionx-14B")
     # Override the checkpoint repository per mode. Empty means "use the
     # official one for the configured task".
     #
@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     # is set, so the requirement is enforced by the process rather than
     # remembered by whoever edits .env next.
     wan_allow_third_party_weights: bool = Field(default=False)
+    # Anime-specialised experts (AIdeaLab AnimeGen) replace the two 14B
+    # transformers. The VAE, tokenizer and scheduler stay on the official
+    # Wan-AI Diffusers repos - that is how AnimeGen is meant to be loaded.
+    wan_expert_t2v: str = Field(default="")
+    wan_expert_i2v: str = Field(default="")
+    # Prepended to every prompt when set. AnimeGen's own card recommends
+    # "Japanese anime style, " in front of the user text.
+    wan_prompt_prefix: str = Field(default="")
     # consumer = per-module offload | workstation = per-component | full = none.
     # A14B must stay on "workstation": the two experts are swapped once per
     # render at the boundary timestep, and per-component offload is what lets
@@ -106,8 +114,11 @@ class Settings(BaseSettings):
     # ratio and snapped to a multiple of 16. 704 is the model's native 720p
     # tier (1280x704) - see wan_upscale_height for delivering 1080p.
     wan_short_edge: int = Field(default=704)
-    wan_guidance_scale: float = Field(default=5.0)
-    wan_inference_steps: int = Field(default=40)
+    wan_guidance_scale: float = Field(default=1.0)
+    wan_inference_steps: int = Field(default=8)
+    # Flow-matching shift. FusionX recommends 2.0; stock Wan 2.1 uses 3.0 at
+    # 480p and 5.0 at 720p. 0 keeps the scheduler from the checkpoint.
+    wan_flow_shift: float = Field(default=2.0)
     # Length of a single render pass, not the longest video the product sells.
     # The model was trained at this length and its positional encoding does not
     # extrapolate past it, so longer videos are built from this many seconds at
@@ -143,25 +154,58 @@ class Settings(BaseSettings):
     )
     wan_distilled_steps: int = Field(default=4)
 
+    # FusionX (vrgamedevgirl84/Wan14BT2VFusioniX) is a merge/LoRA on Wan 2.1
+    # 14B that converges in 6-10 steps at CFG 1.0. Applied like Lightning:
+    # fused into the transformer before quantization. The base checkpoints
+    # stay Wan-AI; only the adapter is third-party.
+    wan_fusionx: bool = Field(default=True)
+    wan_fusionx_repo: str = Field(default="vrgamedevgirl84/Wan14BT2VFusioniX")
+    wan_fusionx_t2v_weight: str = Field(
+        default="FusionX_LoRa/Phantom_Wan_14B_FusionX_LoRA.safetensors"
+    )
+    wan_fusionx_i2v_weight: str = Field(
+        default="FusionX_LoRa/Phantom_Wan_14B_FusionX_LoRA.safetensors"
+    )
+
     # Weight quantization for the transformers and the text encoder.
     #
-    # Not optional for A14B on 24GB: one expert is 14B parameters, which is
-    # ~28GB in bf16 and does not fit on the card at all. fp8 halves that to
-    # ~14GB and leaves room for activations. Blackwell (sm_120) has native fp8,
-    # so this is close to free; "int8" is the fallback for older cards.
-    # "none" is correct only on an 80GB card.
+    # Not optional on 24GB: a 14B transformer is ~28GB in bf16. fp8 halves
+    # that to ~14GB and leaves room for activations. Blackwell (sm_120) has
+    # native fp8, so this is close to free; "int8" is the fallback for older
+    # cards. "none" is correct only on an 80GB card.
     wan_quantization: str = Field(default="fp8")
 
     # Attention implementation. "" leaves torch to pick (SDPA). "_native_cudnn"
     # uses cuDNN's fused kernel, which is usually the best free win on Blackwell.
-    # "sage" is faster still but needs the sageattention package compiled.
+    # "_sage_qk_int8_pv_fp16_cuda" is the quality-preserving SageAttention 2
+    # kernel (INT8 QK, FP16 PV), compiled in the worker image for sm_120.
+    # Enable only after scripts/ab_attention.py passes SSIM and speed.
     wan_attention_backend: str = Field(default="_native_cudnn")
 
     # torch.compile the transformers. Worth ~10-25% of the denoising loop, paid
     # for by a one-off compile of a minute or two on the first render after
-    # start-up. Off by default because it needs a working Triton, which is the
-    # least reliable part of the stack on Windows.
+    # start-up. On workstation the DiT is pinned on CUDA so inductor does not
+    # trace Accelerate `.to()` hooks. Still skipped on sequential/consumer
+    # offload, where every layer moves.
     wan_compile: bool = Field(default=False)
+    # CUDA graphs via inductor `reduce-overhead`. Requires compile. Captures
+    # are invalid when FirstBlockCache/FasterCache skip blocks, so graphs are
+    # skipped unless wan_cache is none.
+    wan_cuda_graphs: bool = Field(default=False)
+    # Disable autograd on the DiT forward. Off by default in config; this box
+    # turns it on because the wrapper is on the transformer, not the pipeline.
+    wan_inference_mode: bool = Field(default=False)
+
+    # RQ's forking Worker reloads ~27B of weights on every job (~7 min) and
+    # throws the CUDA context away when the child exits. SimpleWorker keeps the
+    # checkpoint resident so a warm 5s Lightning render can finish in minutes.
+    # A crash still kills the consumer; Docker restarts it and the reaper
+    # refunds the in-flight job.
+    resident_gpu_worker: bool = Field(default=True)
+    # Load the text-to-video pipeline when the consumer starts, so the first
+    # user job does not pay the 7 minute cold load. Image-to-video still loads
+    # on demand (a 10s clip's second segment).
+    wan_warmup_on_start: bool = Field(default=True)
 
     # Transformer output caching - the largest lever left once distillation is
     # ruled out, and the only one here that can become visible if pushed.

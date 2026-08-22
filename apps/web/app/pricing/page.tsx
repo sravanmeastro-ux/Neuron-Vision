@@ -1,16 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PlanCards } from "@/components/site/PlanCards";
+import { PlanCards, TopupCards } from "@/components/site/PlanCards";
 import { SiteFooter } from "@/components/site/SiteFooter";
 import { SiteHeader } from "@/components/site/SiteHeader";
 import { currentUserOrNull } from "@/lib/auth";
 import { stripeConfigured } from "@/lib/env";
-import { PLANS, SIGNUP_GRANT_DISPLAY, clipsFor } from "@/lib/pricing";
+import { PLANS, SIGNUP_GRANT_DISPLAY, TOPUPS, clipsFor } from "@/lib/pricing";
 
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Buy credits for NeuronVision. One-off packs, no subscription, credits never expire.",
+    "Monthly plans and one-time credit topups for NeuronVision. Unused credits never expire.",
   alternates: { canonical: "/pricing" },
 };
 
@@ -45,6 +45,23 @@ Plans that scale with the work
           />
         </div>
 
+        <div className="mt-20">
+          <h2 className="text-center text-2xl font-semibold tracking-tight">
+            Need extra credits?
+          </h2>
+          <p className="mx-auto mt-3 max-w-xl text-center text-pretty text-[var(--muted)]">
+            One-time packs. They add to your balance and do not change your plan
+            or the longest video you can make.
+          </p>
+          <div className="mt-10">
+            <TopupCards
+              packs={TOPUPS}
+              signedIn={Boolean(user)}
+              billingEnabled={stripeConfigured()}
+            />
+          </div>
+        </div>
+
         <section className="mx-auto mt-20 max-w-2xl">
           <h2 className="text-center text-xl font-semibold tracking-tight">
             Worth knowing first
@@ -61,7 +78,11 @@ Plans that scale with the work
               },
               {
                 q: "Do credits expire?",
-                a: "No. Each month's credits are added to your balance and unused ones roll over, so a quiet month is not lost.",
+                a: "No. Each month's credits and any topup you buy are added to your balance and unused ones roll over, so a quiet month is not lost.",
+              },
+              {
+                q: "What is a topup?",
+                a: "A one-time purchase of extra credits: 1,000 for $20, or 10,000 for $150. They do not renew, do not change your plan, and do not raise the per-video length cap.",
               },
               {
                 q: "Can I cancel?",

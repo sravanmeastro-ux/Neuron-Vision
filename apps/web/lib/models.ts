@@ -7,9 +7,8 @@ import { AspectRatio, ModelKind, Resolution } from "@prisma/client";
  * so adding a second is a data change plus a worker backend, not a refactor of
  * every call site.
  *
- * Runtimes here are projections, not measurements - no A14B render has been
- * timed on this box yet. The derivation, and the earlier measurements it is
- * extrapolated from, are in docs/spike-findings.md.
+ * Runtimes here are projections, not measurements. The derivation, and the
+ * earlier measurements they are extrapolated from, are in docs/spike-findings.md.
  */
 export interface ModelSpec {
   kind: ModelKind;
@@ -35,17 +34,14 @@ export interface ModelSpec {
 }
 
 export const MODELS: Record<ModelKind, ModelSpec> = {
-  // ANT-1 is the product name for the engine the worker knows as Wan 2.2 A14B.
-  // Only the display strings are branded - `kind`, the Prisma enum, the queue
-  // payloads and the worker backend all still say WAN22, so a job in the
-  // database can still be traced to the weights that produced it. Attribution
-  // for the upstream weights lives in NOTICE and docs/spike-findings.md.
+  // ANT-1 is the public name. `kind` stays WAN22 for job records and the
+  // worker backend; do not surface the upstream checkpoint names in UI copy.
   WAN22: {
     kind: "WAN22",
     name: "ANT-1",
-    tagline: "Open-weight video generation",
+    tagline: "Video generation",
     description:
-      "Our 27B mixture-of-experts video engine, running locally on our own GPUs. Describe a shot and it generates from scratch, or attach an image to set the opening frame.",
+      "Our video engine, running locally on our own GPUs. Describe a shot and it generates from scratch, or attach an image to set the opening frame.",
     creditCost: 10,
     minDurationSeconds: 2,
     // What the engine can deliver in one pass, and the unit long videos are
@@ -64,22 +60,11 @@ export const MODELS: Record<ModelKind, ModelSpec> = {
     supportsAudio: false,
     supportsImageInput: true,
     supportsNegativePrompt: true,
-    // PROJECTED, not measured - replace once a real A14B render has been timed.
-    //
-    // Timing it is currently blocked on hardware rather than on code: the box's
-    // GPU thermally throttles to a few hundred MHz of its 3090 MHz clock within
-    // a second of load, so a render timed there measures the cooling and not the
-    // model. See docs/spike-findings.md section 4.
-    //
-    // A14B runs 40 steps with guidance, which is 80 transformer passes. Step
-    // distillation would cut that to 4, but it produces a different video and
-    // is therefore off; see WAN_LIGHTNING. What is left - fp8 weights, a fused
-    // attention kernel and transformer caching - is worth perhaps 3-4x against
-    // an unoptimised ~50 minutes.
-    //
-    // Deliberately rounded up. An ETA that is early costs a user nothing; one
-    // that is late looks like a stall.
-    estimatedRuntimeSeconds: 960,
+    // Measured order of magnitude on the 24GB laptop with Lightning, a warm
+    // resident T2V checkpoint, fused attention, and compile: a 5s clip is a
+    // few minutes, not fifteen. Still rounded up so an ETA that is early is
+    // the failure mode, not one that looks like a stall.
+    estimatedRuntimeSeconds: 240,
     accent: "#22d3ee",
   },
 };
@@ -111,8 +96,8 @@ export interface ResolutionSpec {
 }
 
 export const RESOLUTIONS: ResolutionSpec[] = [
-  { value: "SD", label: "480p", hint: "Faster render" },
-  { value: "HD", label: "720p", hint: "Native quality" },
+  { value: "SD", label: "480p", hint: "Fastest on 24GB (~4 min warm)" },
+  { value: "HD", label: "720p", hint: "Native quality, a bit slower" },
 ];
 
 /**

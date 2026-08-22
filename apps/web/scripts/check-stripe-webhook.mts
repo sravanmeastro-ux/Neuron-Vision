@@ -61,25 +61,28 @@ function envelope(id: string, type: string, object: unknown) {
   });
 }
 
-/** First payment: Stripe Checkout completing in subscription mode. */
+/** First payment: Stripe Checkout completing in subscription or payment mode. */
 function sessionEvent(opts: {
   id: string;
   credits?: number;
   user?: string;
   plan?: string;
   paymentStatus?: string;
+  mode?: string;
+  kind?: string;
 }) {
   return envelope(opts.id, "checkout.session.completed", {
     id: `cs_test_${opts.id}`,
     object: "checkout.session",
-    mode: "subscription",
+    mode: opts.mode ?? "subscription",
     payment_status: opts.paymentStatus ?? "paid",
     status: "complete",
-    subscription: `sub_test_${opts.id}`,
+    subscription: opts.mode === "payment" ? null : `sub_test_${opts.id}`,
     metadata: {
       userId: opts.user ?? userId,
       planId: opts.plan ?? "creator",
       credits: String(opts.credits ?? CREATOR),
+      ...(opts.kind ? { kind: opts.kind } : {}),
     },
   });
 }
@@ -156,8 +159,10 @@ function check(name: string, ok: boolean, detail: string) {
   }
 }
 
-/** Credits in the Creator plan. Must match lib/pricing.ts. */
+/** Credits in the Creator plan and the Topup pack. Must match lib/pricing.ts. */
 const CREATOR = 5200;
+const TOPUP = 1000;
+const MAX_TOPUP = 10000;
 
 const unique = Date.now().toString(36);
 const start = await balance();
@@ -275,7 +280,57 @@ check(
   `status ${badPlanRes.status}`,
 );
 
-// 11. A stale timestamp is outside Stripe's replay tolerance.
+// 11. A one-off topup grants catalog credits and must not rewrite the plan.
+const topupPay = sessionEvent({
+  id: `topup_${unique}`,
+  plan: "topup",
+  credits: TOPUP,
+  mode: "payment",
+  kind: "topup",
+});
+const topupRes = await post(topupPay, sign(topupPay, SECRET));
+expected += TOPUP;
+const afterTopup = await balance();
+check(
+  "topup grants 1,000 credits",
+  topupRes.status === 200 && afterTopup === afterRenewal + TOPUP,
+  `status ${topupRes.status}, balance ${afterRenewal} -> ${afterTopup}`,
+);
+check(
+  "topup does not change the plan",
+  (await tier()) === "CREATOR",
+  `tier is ${await tier()}, expected CREATOR`,
+);
+
+const topupAgain = await post(topupPay, sign(topupPay, SECRET));
+check(
+  "topup redelivery does not double-credit",
+  topupAgain.status === 200 && (await balance()) === afterTopup,
+  `status ${topupAgain.status}`,
+);
+
+const maxPay = sessionEvent({
+  id: `maxtopup_${unique}`,
+  plan: "max-topup",
+  credits: MAX_TOPUP,
+  mode: "payment",
+  kind: "topup",
+});
+const maxRes = await post(maxPay, sign(maxPay, SECRET));
+expected += MAX_TOPUP;
+const afterMax = await balance();
+check(
+  "max topup grants 10,000 credits",
+  maxRes.status === 200 && afterMax === afterTopup + MAX_TOPUP,
+  `status ${maxRes.status}, balance ${afterTopup} -> ${afterMax}`,
+);
+check(
+  "max topup does not change the plan",
+  (await tier()) === "CREATOR",
+  `tier is ${await tier()}, expected CREATOR`,
+);
+
+// 12. A stale timestamp is outside Stripe's replay tolerance.
 const stale = sessionEvent({ id: `stale_${unique}` });
 const staleRes = await post(
   stale,
@@ -287,7 +342,7 @@ check(
   `status ${staleRes.status}`,
 );
 
-// 12. Cancellation drops the entitlement but leaves paid-for credits alone.
+// 13. Cancellation drops the entitlement but leaves paid-for credits alone.
 //     The subscription id here is the one the *renewal* wrote to the user row.
 const cancelled = envelope(`cancel_${unique}`, "customer.subscription.deleted", {
   id: `sub_test_cycle_${unique}`,
@@ -301,7 +356,7 @@ check(
   "cancellation drops the tier but keeps the credits",
   cancelRes.status === 200 &&
     tierAfterCancel === "FREE" &&
-    balanceAfterCancel === afterRenewal,
+    balanceAfterCancel === afterMax,
   `status ${cancelRes.status}, tier ${tierAfterCancel}, balance ${balanceAfterCancel}`,
 );
 

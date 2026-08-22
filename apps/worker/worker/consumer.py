@@ -18,6 +18,7 @@ consumer would only produce two renders fighting over the same VRAM.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import structlog
@@ -41,11 +42,50 @@ log = structlog.get_logger(__name__)
 
 
 def worker_class() -> type[Worker]:
-    """SimpleWorker on Windows (no fork), the forking Worker elsewhere."""
+    """SimpleWorker when the GPU checkpoint must stay resident.
+
+    RQ's default Worker forks a child per job. That is correct for a CPU
+    worker and wrong here: the child loads 27B of weights, renders, then
+    exits, so the next job pays the ~7 minute load again. SimpleWorker runs
+    the job in this process so gpu.py's LRU actually survives.
+
+    A CUDA crash still takes the whole consumer down. Docker restarts it;
+    the reaper refunds whatever was in flight.
+    """
+    if settings().resident_gpu_worker:
+        return SimpleWorker
     return SimpleWorker if sys.platform == "win32" else Worker
 
 
+def _warmup_resident_model() -> None:
+    """Load T2V before the first user job so a 5s clip can hit the 4-minute target.
+
+    Image-to-video is left cold: most jobs are text-only, and warming both
+    would just evict T2V (LRU-of-1) before anyone queued anything.
+    """
+    s = settings()
+    if not s.wan_warmup_on_start:
+        return
+    log.info("gpu_warmup_start", mode="t2v")
+    try:
+        from .backends.wan22 import Wan22Backend
+        from .gpu import load as gpu_load
+
+        backend = Wan22Backend()
+        gpu_load(backend._cache_key("t2v"), lambda: backend._build_pipeline("t2v"))
+    except Exception as exc:  # noqa: BLE001 - a failed warmup must not kill the consumer
+        log.warning("gpu_warmup_failed", error=str(exc))
+        return
+    log.info("gpu_warmup_ready", mode="t2v")
+
+
 def main() -> None:
+    # Set again here so a compose/env miss cannot leave Dynamo wrapping
+    # Accelerate's offload hooks. Must be true before the first torch import
+    # inside a job.
+    if not settings().wan_compile:
+        os.environ["TORCHDYNAMO_DISABLE"] = "1"
+
     s = settings()
     s.workspace_dir.mkdir(parents=True, exist_ok=True)
     configure_hf_cache()
@@ -60,7 +100,10 @@ def main() -> None:
         worker_class=cls.__name__,
         platform=sys.platform,
         models_dir=str(s.models_dir.resolve()),
+        resident=s.resident_gpu_worker,
     )
+
+    _warmup_resident_model()
 
     # with_scheduler spawns a scheduler via multiprocessing. Windows uses spawn
     # rather than fork, and the Redis connection carries a thread lock that

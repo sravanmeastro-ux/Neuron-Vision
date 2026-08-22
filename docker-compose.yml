@@ -81,6 +81,8 @@ services:
       /bin/sh -c "
       mc alias set local http://minio:9000 neuronvision neuronvision;
       mc mb --ignore-existing local/neuronvision;
+      printf '%s' '[{"AllowedOrigins":["http://localhost:3000","http://127.0.0.1:3000"],"AllowedMethods":["GET","HEAD","PUT"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag","Accept-Ranges","Content-Length","Content-Range","Content-Type"],"MaxAgeSeconds":3600}]' > /tmp/cors.json;
+      mc cors set local/neuronvision /tmp/cors.json || true;
       exit 0;
       "
 
@@ -95,6 +97,7 @@ services:
     environment:
       DATABASE_URL: postgresql://neuronvision:neuronvision@postgres:5432/neuronvision
       S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
       S3_FORCE_PATH_STYLE: "true"
       DEV_AUTH_BYPASS: "true"
       WORKER_BASE_URL: http://worker:8000
@@ -131,6 +134,9 @@ services:
       S3_ENDPOINT: http://minio:9000
       MODELS_DIR: /app/models
       WORKSPACE_DIR: /app/workspace
+      TORCHINDUCTOR_CACHE_DIR: /app/models/inductor-cache
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      TORCHDYNAMO_DISABLE: "1"
     ports:
       - "${WORKER_PORT:-8000}:8000"
     volumes:
@@ -164,6 +170,9 @@ services:
       S3_ENDPOINT: http://minio:9000
       MODELS_DIR: /app/models
       WORKSPACE_DIR: /app/workspace
+      TORCHINDUCTOR_CACHE_DIR: /app/models/inductor-cache
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      TORCHDYNAMO_DISABLE: "1"
     volumes:
       - ./apps/worker/models:/app/models
       - ./apps/worker/workspace:/app/workspace

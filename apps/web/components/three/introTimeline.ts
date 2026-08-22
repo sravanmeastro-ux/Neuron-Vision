@@ -5,7 +5,7 @@
  * clocks - a requestAnimationFrame loop and a CSS `animation-delay` - so the
  * only thing keeping them in sync is that both read these numbers. Duplicating
  * a beat as a magic number in a shader and again as a hardcoded `3300ms` is how
- * the headline ends up landing before the face finishes assembling.
+ * the headline ends up landing before the book finishes assembling.
  *
  * All values are seconds from the first rendered frame.
  */
@@ -17,9 +17,9 @@ export const INTRO = {
   nucleus: { start: 0.0, end: 0.45 },
   /** Three rings expand out of it and the electrons start running. */
   orbits: { start: 0.3, end: 1.5 },
-  /** The atom divides: the rest fly out to their places on the head. */
+  /** The atom divides: the rest fly out to their places on the book. */
   multiply: { start: 1.5, end: 2.6 },
-  /** Each atom blooms its own cluster of particles into the face. */
+  /** Each atom blooms its own cluster of particles into the open book. */
   morph: { start: 2.0, end: 3.6 },
   /** Nearest-neighbour links stitch the landed points together. */
   links: { start: 3.3, end: 4.4 },

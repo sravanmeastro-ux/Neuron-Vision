@@ -72,6 +72,37 @@ def timeout_for(duration_seconds: float | None) -> int:
     return int(fixed + segments * s.generation_timeout_seconds * s.job_timeout_slack)
 
 
+def requeue_started_job(job_id: str, duration_seconds: float | None = None) -> None:
+    """Put a job back on the queue after this process's CUDA context died.
+
+    RQ 2.11 stores started work as `job_id:execution_id` in `rq:wip:*`.
+    `StartedJobRegistry.remove()` is a stub (`NotImplementedError`), and
+    `requeue()` ZREMs `job.id`, which misses the composite key - that is how
+    a GPU reset left the job QUEUED in Postgres and STARTED in Redis, so the
+    retry never ran. Drop every execution for this job, then enqueue it.
+    """
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job
+
+    registry = job_queue().started_job_registry
+    connection = redis_connection()
+    try:
+        job = Job.fetch(job_id, connection=connection)
+        registry.remove_executions(job)
+    except NoSuchJobError:
+        pass
+
+    leftovers = [
+        f"{jid}:{eid}"
+        for jid, eid in registry.get_job_and_execution_ids(cleanup=False)
+        if jid == job_id
+    ]
+    if leftovers:
+        connection.zrem(registry.key, *leftovers)
+
+    enqueue_pipeline(job_id, duration_seconds)
+
+
 def enqueue_pipeline(job_id: str, duration_seconds: float | None = None) -> str:
     """Queue a job for the GPU worker.
 

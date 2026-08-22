@@ -90,11 +90,11 @@ export function HeroScene() {
               multisampling={0} because there is no MSAA buffer to resolve. */}
           <EffectComposer multisampling={0}>
             {/* Bloom does real work: the nuclei, electrons, and the specular
-                catchlights on the eyes are sub-pixel bright geometry, and
+                on the page edges are sub-pixel bright geometry, and
                 without a bleed pass they read as hard dots rather than as
                 light. A low threshold and a wide mipmap blur also let the
-                26000 separate face points fuse into something continuous,
-                which is most of what makes the head read as a surface. */}
+                separate book points fuse into something continuous,
+                which is most of what makes the pages read as a surface. */}
             <Bloom
               intensity={1.3}
               luminanceThreshold={0.08}

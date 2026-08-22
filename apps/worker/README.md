@@ -99,7 +99,7 @@ rather than symlinks).
 
 | Model | Loaded as |
 |---|---|
-| Wan 2.2 | `WanPipeline` (text-only) from `Wan-AI/Wan2.2-T2V-A14B-Diffusers`, or `WanImageToVideoPipeline` (with an attached image) from `Wan-AI/Wan2.2-I2V-A14B-Diffusers` |
+| Wan / FusionX | `WanPipeline` from `Wan-AI/Wan2.1-T2V-14B-Diffusers` plus the FusionX Phantom LoRA, or `WanImageToVideoPipeline` from `Wan-AI/Wan2.1-I2V-14B-720P-Diffusers` plus the same FusionX Phantom LoRA |
 
 Nothing is vendored — both pipeline classes wrap the same checkpoint, loaded
 straight through diffusers.

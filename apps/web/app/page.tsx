@@ -43,7 +43,7 @@ export default async function LandingPage() {
 
         <div className="relative z-10 mx-auto max-w-4xl text-center">
           {/* Delays come from the 3D intro's timeline: the copy is scheduled to
-              arrive while the face is still resolving, so the two read as one
+              arrive while the book is still resolving, so the two read as one
               motion. See components/three/introTimeline.ts. */}
           <div
             className="animate-float-up intro-copy inline-flex items-center gap-2 rounded-full border border-[var(--border-bright)] bg-black/40 px-4 py-1.5 text-xs text-[var(--muted)] backdrop-blur"
@@ -70,8 +70,8 @@ export default async function LandingPage() {
             style={{ "--intro-delay": `${copyDelayMs(2)}ms` } as CSSProperties}
           >
             Write a prompt, or attach an image to set the opening frame.
-            NeuronVision renders it with ANT-1 — open weights, running on
-            hardware you control.
+            NeuronVision renders it with ANT-1, running on hardware you
+            control.
           </p>
 
           <div

@@ -9,6 +9,10 @@ const serverSchema = z.object({
   DATABASE_URL: z.string().url(),
 
   S3_ENDPOINT: z.string().url(),
+  // Host the browser uses for presigned URLs. Inside Compose, S3_ENDPOINT is
+  // http://minio:9000, which the user's browser cannot resolve. Signing with
+  // that hostname produces a player that shows controls and never plays.
+  S3_PUBLIC_ENDPOINT: z.string().url().optional(),
   S3_REGION: z.string().default("auto"),
   S3_BUCKET: z.string().min(1),
   S3_ACCESS_KEY_ID: z.string().min(1),

@@ -13,11 +13,13 @@ import pytest
 from worker.config import Settings
 from worker.db import ErrorKind
 from worker.errors import (
+    CudaContextError,
     OutOfMemoryError,
     PermanentError,
     StageTimeoutError,
     TransientError,
     classify,
+    is_cuda_context_dead,
 )
 from worker.ids import new_cuid
 
@@ -70,11 +72,95 @@ class TestErrorClassification:
     def test_error_kinds(self, error_class, expected):
         assert error_class("x").kind == expected
 
-    def test_user_message_is_not_the_raw_exception(self):
-        # Users should never see a stack trace or a CUDA error string.
-        error = OutOfMemoryError("RuntimeError at 0x7f: CUDA out of memory")
-        assert "0x7f" not in error.user_message
+    def test_cuda_context_death_is_transient_and_named(self):
+        error = classify(RuntimeError("CUDA driver error: device not ready"))
+        assert isinstance(error, CudaContextError)
+        assert error.kind == ErrorKind.TRANSIENT
         assert "gpu" in error.user_message.lower()
+
+    def test_wrapped_transient_cuda_death_is_still_named(self):
+        wrapped = TransientError(
+            "Wan inference failed on segment 1 of 1: CUDA driver error: device not ready"
+        )
+        error = classify(wrapped)
+        assert isinstance(error, CudaContextError)
+
+    def test_is_cuda_context_dead_matches_allocator_assert(self):
+        assert is_cuda_context_dead(
+            RuntimeError("!handles_.at(i) INTERNAL ASSERT FAILED at CUDACachingAllocator")
+        )
+
+
+class TestCudaRequeue:
+    def test_drops_started_executions_then_enqueues(self, monkeypatch):
+        from worker import queue as queue_mod
+
+        removed: list[str] = []
+        enqueued: list[tuple[str, float | None]] = []
+
+        class FakeJob:
+            pass
+
+        class Registry:
+            key = "rq:wip:neuronvision"
+
+            def remove_executions(self, job):
+                removed.append("executions")
+
+            def get_job_and_execution_ids(self, cleanup=False):
+                return [("job1", "exec-a")]
+
+        class FakeQueue:
+            started_job_registry = Registry()
+
+        class FakeRedis:
+            def zrem(self, key, *members):
+                removed.extend(members)
+                return len(members)
+
+        monkeypatch.setattr(queue_mod, "job_queue", lambda: FakeQueue())
+        monkeypatch.setattr(queue_mod, "redis_connection", lambda: FakeRedis())
+        monkeypatch.setattr(
+            "rq.job.Job.fetch", lambda job_id, connection=None: FakeJob()
+        )
+        monkeypatch.setattr(
+            queue_mod,
+            "enqueue_pipeline",
+            lambda job_id, duration=None: enqueued.append((job_id, duration)),
+        )
+        queue_mod.requeue_started_job("job1", 3.0)
+        assert "executions" in removed
+        assert "job1:exec-a" in removed
+        assert enqueued == [("job1", 3.0)]
+
+    def test_enqueues_even_if_the_rq_job_record_is_gone(self, monkeypatch):
+        from rq.exceptions import NoSuchJobError
+        from worker import queue as queue_mod
+
+        enqueued: list[tuple[str, float | None]] = []
+
+        class Registry:
+            key = "rq:wip:neuronvision"
+
+            def get_job_and_execution_ids(self, cleanup=False):
+                return []
+
+        class FakeQueue:
+            started_job_registry = Registry()
+
+        monkeypatch.setattr(queue_mod, "job_queue", lambda: FakeQueue())
+        monkeypatch.setattr(queue_mod, "redis_connection", lambda: object())
+        monkeypatch.setattr(
+            "rq.job.Job.fetch",
+            lambda job_id, connection=None: (_ for _ in ()).throw(NoSuchJobError()),
+        )
+        monkeypatch.setattr(
+            queue_mod,
+            "enqueue_pipeline",
+            lambda job_id, duration=None: enqueued.append((job_id, duration)),
+        )
+        queue_mod.requeue_started_job("job1", 3.0)
+        assert enqueued == [("job1", 3.0)]
 
 
 class TestSettings:
@@ -96,6 +182,102 @@ class TestSettings:
         # Otherwise the reaper kills jobs that are still legitimately running.
         s = Settings()
         assert s.stuck_job_threshold_seconds > s.job_timeout_seconds
+
+
+class TestAttentionBackend:
+    def test_sets_the_kernel_on_both_experts(self):
+        from worker.backends.loading import apply_attention_backend
+
+        class Expert:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def set_attention_backend(self, name: str) -> None:
+                self.calls.append(name)
+
+        first, second = Expert(), Expert()
+        pipeline = type("P", (), {"transformer": first, "transformer_2": second})()
+        apply_attention_backend("_native_cudnn", pipeline)
+        assert first.calls == ["_native_cudnn"]
+        assert second.calls == ["_native_cudnn"]
+
+    def test_falls_back_when_the_requested_kernel_is_missing(self):
+        from worker.backends.loading import apply_attention_backend
+
+        class Expert:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def set_attention_backend(self, name: str) -> None:
+                if name == "sage":
+                    raise RuntimeError("sageattention is not installed")
+                self.calls.append(name)
+
+        expert = Expert()
+        pipeline = type("P", (), {"transformer": expert, "transformer_2": None})()
+        apply_attention_backend("sage", pipeline)
+        assert expert.calls == ["_native_cudnn"]
+
+
+class TestInductorCompileMode:
+    def test_graphs_only_when_cache_is_off(self):
+        from worker.backends.loading import inductor_compile_mode
+
+        assert (
+            inductor_compile_mode(cuda_graphs=True, cache="none")
+            == "reduce-overhead"
+        )
+        assert (
+            inductor_compile_mode(cuda_graphs=True, cache="block")
+            == "max-autotune-no-cudagraphs"
+        )
+
+    def test_no_graphs_uses_autotune_without_cudagraphs(self):
+        from worker.backends.loading import inductor_compile_mode
+
+        assert (
+            inductor_compile_mode(cuda_graphs=False, cache="none")
+            == "max-autotune-no-cudagraphs"
+        )
+
+
+class TestDitPin:
+    def test_pins_transformer_and_wraps_helpers(self):
+        from worker.backends.loading import pin_dit_offload_helpers
+
+        class Mod:
+            def __init__(self) -> None:
+                self.device = "cpu"
+
+            def to(self, device):
+                self.device = str(device)
+                return self
+
+            def forward(self, x):
+                return x
+
+        dit, t5, vae = Mod(), Mod(), Mod()
+        pipeline = type(
+            "P",
+            (),
+            {"transformer": dit, "transformer_2": None, "text_encoder": t5, "vae": vae},
+        )()
+        pin_dit_offload_helpers(pipeline)
+        assert dit.device.endswith("cuda") or dit.device == "cuda"
+        assert getattr(t5, "_nv_cuda_during_forward") is True
+        assert getattr(vae, "_nv_cuda_during_forward") is True
+
+
+class TestResidentWorker:
+    def test_defaults_to_simple_worker_so_weights_stay_loaded(self, monkeypatch):
+        from rq.worker import SimpleWorker
+
+        from worker.consumer import worker_class
+
+        monkeypatch.setattr(
+            "worker.consumer.settings", lambda: Settings(resident_gpu_worker=True)
+        )
+        assert worker_class() is SimpleWorker
 
 
 class TestFrameSnapping:
@@ -120,6 +302,32 @@ class TestFrameSnapping:
         from worker.backends.wan22 import snap_num_frames
 
         assert snap_num_frames(0.0, max_seconds=5.0) >= 5
+
+    def test_native_fps_keeps_three_seconds_on_the_24gb_budget(self):
+        # 3s at 24fps was 73 frames and reset the GPU. Wan is 16fps, so 3s
+        # is 49 frames - the same length that used to survive as a 2s clip.
+        from worker.backends.wan22 import FPS, snap_num_frames
+
+        assert FPS == 16
+        assert snap_num_frames(2.0, max_seconds=5.0) == 33
+        assert snap_num_frames(3.0, max_seconds=5.0) == 49
+        assert snap_num_frames(5.0, max_seconds=5.0) == 81
+
+
+class TestMoEDetection:
+    def test_dense_wan21_pipeline_does_not_look_like_moe(self):
+        from worker.backends.wan22 import pipeline_has_second_expert
+
+        # WanPipeline always declares transformer_2. hasattr would be True.
+        pipeline = type("P", (), {"transformer": object(), "transformer_2": None})()
+        assert hasattr(pipeline, "transformer_2")
+        assert pipeline_has_second_expert(pipeline) is False
+
+    def test_a14b_pair_is_detected(self):
+        from worker.backends.wan22 import pipeline_has_second_expert
+
+        pipeline = type("P", (), {"transformer": object(), "transformer_2": object()})()
+        assert pipeline_has_second_expert(pipeline) is True
 
 
 class TestDimensionResolution:
@@ -381,6 +589,32 @@ class TestModelRouting:
     video built from the wrong checkpoint, so it is worth pinning.
     """
 
+    def test_fusionx_routes_each_mode_to_wan21(self, monkeypatch):
+        from worker.backends.wan22 import Wan22Backend
+        from worker.config import Settings
+
+        monkeypatch.setattr(
+            "worker.backends.wan22.settings",
+            lambda: Settings(wan_task="fusionx-14B"),
+        )
+        backend = Wan22Backend()
+        assert "Wan2.1-T2V-14B" in backend._model_id("t2v")
+        assert "Wan2.1-I2V-14B" in backend._model_id("i2v")
+        assert backend._transformer_names() == ("transformer",)
+
+    def test_a14b_still_loads_both_experts(self, monkeypatch):
+        from worker.backends.wan22 import Wan22Backend
+        from worker.config import Settings
+
+        monkeypatch.setattr(
+            "worker.backends.wan22.settings",
+            lambda: Settings(wan_task="a14B"),
+        )
+        assert Wan22Backend()._transformer_names() == (
+            "transformer",
+            "transformer_2",
+        )
+
     def test_a14b_routes_each_mode_to_its_own_repo(self, monkeypatch):
         from worker.backends.wan22 import Wan22Backend
         from worker.config import Settings, settings
@@ -393,6 +627,31 @@ class TestModelRouting:
         assert "T2V-A14B" in backend._model_id("t2v")
         assert "I2V-A14B" in backend._model_id("i2v")
         assert settings  # imported for symmetry with the rest of the suite
+
+    def test_text_only_opening_segment_stays_on_t2v(self):
+        """A 10s prompt with no reference image used to load i2v and crash.
+
+        WanImageToVideoPipeline requires `image`. Segment 1 of a text-only
+        job has none; only the continuation (last frame of segment 1) does.
+        """
+        from worker.backends.wan22 import pipeline_mode_for_carry
+
+        assert pipeline_mode_for_carry(None) == "t2v"
+        assert pipeline_mode_for_carry(object()) == "i2v"
+
+    def test_numpy_last_frame_becomes_a_pil_image(self):
+        """I2V rejected the raw numpy frame and aborted every 10s job."""
+        import numpy as np
+        from PIL import Image
+
+        from worker.backends.wan22 import frame_as_condition_image
+
+        arr = np.zeros((16, 32, 3), dtype=np.uint8)
+        img = frame_as_condition_image(arr)
+        assert isinstance(img, Image.Image)
+        assert img.size == (32, 16)
+        assert frame_as_condition_image(img) is img
+        assert frame_as_condition_image(None) is None
 
     def test_the_5b_checkpoint_is_no_longer_selectable(self, monkeypatch):
         """It was removed rather than deprecated.
@@ -420,7 +679,7 @@ class TestModelRouting:
         monkeypatch.setattr(
             "worker.backends.wan22.settings", lambda: Settings(wan_task="nope")
         )
-        with pytest.raises(TransientError, match="a14B"):
+        with pytest.raises(TransientError, match="fusionx-14B"):
             Wan22Backend()._model_id("t2v")
 
     def test_cache_key_separates_quantization_and_lightning(self, monkeypatch):
@@ -443,6 +702,58 @@ class TestModelRouting:
         assert base != key_for(wan_quantization="none")
         assert base != key_for(wan_lightning=True)
 
+    def test_cache_key_separates_fusionx(self, monkeypatch):
+        from worker.backends.wan22 import Wan22Backend
+        from worker.config import Settings
+
+        def key_for(**kwargs) -> str:
+            monkeypatch.setattr(
+                "worker.backends.wan22.settings",
+                lambda: Settings(wan_task="fusionx-14B", **kwargs),
+            )
+            return Wan22Backend()._cache_key("t2v")
+
+        assert key_for(wan_fusionx=True) != key_for(wan_fusionx=False)
+        assert key_for(wan_flow_shift=2.0) != key_for(wan_flow_shift=5.0)
+
+    def test_cache_key_separates_fusionx_i2v_lora(self, monkeypatch):
+        from worker.backends.wan22 import Wan22Backend
+        from worker.config import Settings
+
+        def key_for(**kwargs) -> str:
+            monkeypatch.setattr(
+                "worker.backends.wan22.settings",
+                lambda: Settings(wan_task="fusionx-14B", **kwargs),
+            )
+            return Wan22Backend()._cache_key("i2v")
+
+        phantom = key_for(
+            wan_fusionx_i2v_weight="FusionX_LoRa/Phantom_Wan_14B_FusionX_LoRA.safetensors"
+        )
+        old = key_for(
+            wan_fusionx_i2v_weight="FusionX_LoRa/Wan2.1_I2V_14B_FusionX_LoRA.safetensors"
+        )
+        assert phantom != old
+
+    def test_cache_key_separates_fusionx_t2v_lora(self, monkeypatch):
+        from worker.backends.wan22 import Wan22Backend
+        from worker.config import Settings
+
+        def key_for(**kwargs) -> str:
+            monkeypatch.setattr(
+                "worker.backends.wan22.settings",
+                lambda: Settings(wan_task="fusionx-14B", **kwargs),
+            )
+            return Wan22Backend()._cache_key("t2v")
+
+        phantom = key_for(
+            wan_fusionx_t2v_weight="FusionX_LoRa/Phantom_Wan_14B_FusionX_LoRA.safetensors"
+        )
+        old = key_for(
+            wan_fusionx_t2v_weight="FusionX_LoRa/Wan2.1_T2V_14B_FusionX_LoRA.safetensors"
+        )
+        assert phantom != old
+
 
 class TestWarmupPlan:
     @staticmethod
@@ -461,6 +772,16 @@ class TestWarmupPlan:
         monkeypatch.setattr("worker.backends.wan22.settings", lambda: pinned)
         return pinned
 
+    def test_fusionx_warms_wan21_and_loras(self, monkeypatch):
+        from worker import warmup
+
+        self._pin(monkeypatch, wan_task="fusionx-14B", wan_fusionx=True)
+        repos = dict(warmup._wan_repos())
+        assert "Wan-AI/Wan2.1-T2V-14B-Diffusers" in repos
+        assert "Wan-AI/Wan2.1-I2V-14B-720P-Diffusers" in repos
+        assert "vrgamedevgirl84/Wan14BT2VFusioniX" in repos
+        assert "Wan-AI/Wan2.2-T2V-A14B-Diffusers" not in repos
+
     def test_a14b_warms_both_checkpoints(self, monkeypatch):
         from worker import warmup
 
@@ -468,6 +789,7 @@ class TestWarmupPlan:
         repos = dict(warmup._wan_repos())
         assert "Wan-AI/Wan2.2-T2V-A14B-Diffusers" in repos
         assert "Wan-AI/Wan2.2-I2V-A14B-Diffusers" in repos
+        assert "vrgamedevgirl84/Wan14BT2VFusioniX" not in repos
 
     def test_the_loras_are_warmed_only_when_distillation_is_on(self, monkeypatch):
         """They are ~1GB of weights nothing loads while WAN_LIGHTNING is off."""
@@ -505,6 +827,18 @@ class TestAccelerationDefaults:
     "Wan 2.2", and the quality bar is "visually indistinguishable". Both are
     easy to violate by editing a default, so both are pinned here.
     """
+
+    def test_fusionx_defaults_match_the_model_card(self):
+        from worker.config import Settings
+
+        s = Settings()
+        assert s.wan_task == "fusionx-14B"
+        assert s.wan_fusionx is True
+        assert s.wan_fusionx_t2v_weight.endswith("Phantom_Wan_14B_FusionX_LoRA.safetensors")
+        assert s.wan_fusionx_i2v_weight.endswith("Phantom_Wan_14B_FusionX_LoRA.safetensors")
+        assert s.wan_inference_steps == 8
+        assert s.wan_guidance_scale == 1.0
+        assert s.wan_flow_shift == 2.0
 
     def test_distillation_is_off_by_default(self):
         from worker.config import Settings

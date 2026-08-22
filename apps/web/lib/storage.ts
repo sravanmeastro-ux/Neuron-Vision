@@ -9,20 +9,36 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "./env";
 
 let cached: S3Client | null = null;
+let cachedPresign: S3Client | null = null;
 
-function client(): S3Client {
-  if (cached) return cached;
+function clientConfig(endpoint: string) {
   const e = env();
-  cached = new S3Client({
+  return {
     region: e.S3_REGION,
-    endpoint: e.S3_ENDPOINT,
+    endpoint,
     forcePathStyle: e.S3_FORCE_PATH_STYLE,
     credentials: {
       accessKeyId: e.S3_ACCESS_KEY_ID,
       secretAccessKey: e.S3_SECRET_ACCESS_KEY,
     },
-  });
+  };
+}
+
+function client(): S3Client {
+  if (cached) return cached;
+  cached = new S3Client(clientConfig(env().S3_ENDPOINT));
   return cached;
+}
+
+/** Signer for browser URLs. Host is part of the AWS signature, so this cannot
+ *  be a string-replace on a URL signed against the internal endpoint. */
+function presignClient(): S3Client {
+  if (cachedPresign) return cachedPresign;
+  const e = env();
+  cachedPresign = new S3Client(
+    clientConfig(e.S3_PUBLIC_ENDPOINT ?? e.S3_ENDPOINT),
+  );
+  return cachedPresign;
 }
 
 /**
@@ -51,7 +67,7 @@ export async function presignUpload(
     Key: key,
     ContentType: contentType,
   });
-  return getSignedUrl(client(), command, { expiresIn: expiresInSeconds });
+  return getSignedUrl(presignClient(), command, { expiresIn: expiresInSeconds });
 }
 
 /** Presigned GET for playback/download of a finished video. */
@@ -63,7 +79,7 @@ export async function presignDownload(
     Bucket: env().S3_BUCKET,
     Key: key,
   });
-  return getSignedUrl(client(), command, { expiresIn: expiresInSeconds });
+  return getSignedUrl(presignClient(), command, { expiresIn: expiresInSeconds });
 }
 
 export async function deleteObject(key: string): Promise<void> {

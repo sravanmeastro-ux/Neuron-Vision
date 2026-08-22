@@ -59,6 +59,11 @@ def unload() -> None:
             # allocator. Without this the next model can OOM despite nvidia-smi
             # showing free memory.
             torch.cuda.ipc_collect()
+        # Cyclic refs inside a diffusers pipeline often survive one collect.
+        # A 10s job loads a second 27B checkpoint immediately after this,
+        # so a leftover cycle is the difference between RAM to spare and
+        # the OOM killer.
+        gc.collect()
 
 
 def load(key: str, loader: Callable[[], Any]) -> Any:

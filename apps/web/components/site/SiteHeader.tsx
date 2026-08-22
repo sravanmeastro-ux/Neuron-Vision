@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ButtonLink } from "@/components/ui/Button";
+import { LogoMark } from "@/components/site/LogoMark";
 
 /**
  * Header for the public pages.
@@ -15,9 +16,7 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
     <header className="sticky top-0 z-50 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--background)_85%,transparent)] backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
         <Link href="/" className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-cyan-400 to-violet-400 text-sm font-bold text-[#05060a]">
-            N
-          </span>
+          <LogoMark size={32} className="h-8 w-8" priority />
           <span className="text-sm font-semibold tracking-tight">
             NeuronVision
           </span>

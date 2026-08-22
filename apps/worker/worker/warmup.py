@@ -55,6 +55,13 @@ def _wan_repos() -> list[tuple[str, list[str] | None]]:
         for repo in dict.fromkeys(backend._model_id(m) for m in ("t2v", "i2v"))
     ]
 
+    if s.wan_fusionx and s.wan_task != "a14B":
+        repos.append(
+            (
+                s.wan_fusionx_repo,
+                [s.wan_fusionx_t2v_weight, s.wan_fusionx_i2v_weight],
+            )
+        )
     if s.wan_lightning:
         # Only the two adapters that belong to the configured variants - the
         # repository also holds several other releases, and pulling all of them
@@ -83,25 +90,59 @@ REPOS = {
 
 
 def warm(name: str) -> None:
+    import os
+
     from huggingface_hub import snapshot_download
 
+    # Default read timeout is too tight for multi-GB shards on a residential
+    # link; the download resumes, but huggingface_hub gives up after a handful
+    # of timeouts and skips every remaining repo in this warmup.
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "300")
+
+    failures: list[tuple[str, Exception]] = []
     for repo, allow_patterns in REPOS[name]():
         log.info("warmup_start", model=name, repo=repo, allow_patterns=allow_patterns)
         started = time.monotonic()
+        last_error: Exception | None = None
 
         # Sequential across repositories on purpose. Two concurrent downloads of
         # the *same* repo deadlock on huggingface_hub's file locks, and the
         # recovery is manual; downloading one at a time makes that impossible
         # rather than merely unlikely.
-        path = snapshot_download(repo, allow_patterns=allow_patterns, max_workers=8)
+        for attempt in range(1, 6):
+            try:
+                path = snapshot_download(
+                    repo,
+                    allow_patterns=allow_patterns,
+                    max_workers=4,
+                )
+                last_error = None
+                log.info(
+                    "warmup_done",
+                    model=name,
+                    repo=repo,
+                    path=path,
+                    seconds=round(time.monotonic() - started, 1),
+                    attempt=attempt,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                log.warning(
+                    "warmup_retry",
+                    repo=repo,
+                    attempt=attempt,
+                    error=str(exc),
+                )
+                time.sleep(min(30 * attempt, 120))
 
-        log.info(
-            "warmup_done",
-            model=name,
-            repo=repo,
-            path=path,
-            seconds=round(time.monotonic() - started, 1),
-        )
+        if last_error is not None:
+            log.error("warmup_repo_failed", repo=repo, error=str(last_error))
+            failures.append((repo, last_error))
+
+    if failures:
+        names = ", ".join(repo for repo, _ in failures)
+        raise RuntimeError(f"warmup incomplete for: {names}")
 
 
 def main() -> None:

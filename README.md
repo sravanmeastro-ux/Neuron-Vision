@@ -4,11 +4,11 @@ A prompt-first video generator, self-hosted on your own GPU. Describe a shot
 and generate with **ANT-1** — open weights, running locally. Attach an image
 to set the opening frame if you want one; it's optional, not required.
 
-> **ANT-1 is the product name for Wan 2.2 A14B.** The rebrand is display strings
-> only — the `WAN22` model kind, the `wan22` backend, the `WAN_*` settings and
-> every job record still say Wan 2.2, so a rendered asset can always be traced
-> to the weights that produced it. The rest of this document uses the internal
-> name. Attribution is in [NOTICE](NOTICE).
+> **ANT-1 is the product name for FusionX on Wan 2.1 14B.** The rebrand is
+> display strings only — the `WAN22` model kind, the `wan22` backend, the
+> `WAN_*` settings and every job record still use that internal name, so a
+> rendered asset can always be traced to the weights that produced it.
+> Attribution is in [NOTICE](NOTICE).
 
 ```
 Next.js web app  ──enqueue──▶  Redis + RQ  ──▶  Python GPU worker

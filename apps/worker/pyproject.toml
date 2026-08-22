@@ -32,6 +32,9 @@ gpu = [
     "diffusers>=0.36.0",
     "transformers>=4.46.0",
     "accelerate>=1.1.0",
+    # Lightning LoRAs load through PEFT. Without this, fuse fails, the worker
+    # silently falls back to 40-step base weights, and the job times out.
+    "peft>=0.14.0",
     "sentencepiece>=0.2.0",
     # diffusers' export_to_video needs imageio, and falls back to OpenCV when
     # it is absent. Both are declared because the failure only surfaces after a
@@ -52,15 +55,18 @@ gpu = [
     # live in a separate distribution from the Linux `triton`.
     "triton-windows>=3.2.0 ; sys_platform == 'win32'",
     "triton>=3.2.0 ; sys_platform != 'win32'",
-    # Quantized attention kernels, ~1.4-1.7x on the attention that dominates a
-    # video transformer. Needs compiling and may not build on Windows; the
-    # backend falls back to cuDNN with a warning when it is absent, so a failed
-    # install costs speed rather than renders.
-    "sageattention>=2.0.0",
     # A/B quality gate - see scripts/ab_quality.py. SSIM against an
     # unaccelerated reference is how "visually indistinguishable" is checked
     # rather than asserted.
     "scikit-image>=0.24.0",
+]
+# SageAttention 2 is not on PyPI (only 1.0.x wheels exist there) and has to be
+# built from source against a CUDA *devel* image. The runtime worker image
+# cannot compile it; the backend already falls back to cuDNN when it is
+# missing (`WAN_ATTENTION_BACKEND=_native_cudnn`). Install on a box with nvcc:
+#   pip install -e ".[sage]"
+sage = [
+    "sageattention @ git+https://github.com/thu-ml/SageAttention.git",
 ]
 dev = [
     "pytest>=8.3.0",

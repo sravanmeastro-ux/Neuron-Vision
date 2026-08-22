@@ -50,11 +50,11 @@ export const PLANS: Plan[] = [
     id: "creator",
     tier: UserTier.CREATOR,
     name: "Creator",
-    amountCents: 4200,
+    amountCents: 5200,
     currency: "usd",
     creditsPerMonth: 5200,
-    maxDurationSeconds: 30,
-    blurb: "The usual choice. Same 30 second ceiling, three times the volume.",
+    maxDurationSeconds: 120,
+    blurb: "Clips up to 2 minutes each. Make as many as your credits cover — no video longer than 2 minutes.",
     featured: true,
   },
   {
@@ -75,6 +75,44 @@ export const PLANS: Plan[] = [
 
 export function plan(id: string): Plan | undefined {
   return PLANS.find((p) => p.id === id);
+}
+
+/**
+ * One-off credit packs. They add to the balance and never expire; they do not
+ * change the account's plan or the per-video length cap.
+ */
+export interface Topup {
+  id: string;
+  name: string;
+  amountCents: number;
+  currency: string;
+  credits: number;
+  blurb: string;
+  featured?: boolean;
+}
+
+export const TOPUPS: Topup[] = [
+  {
+    id: "topup",
+    name: "Topup",
+    amountCents: 2000,
+    currency: "usd",
+    credits: 1000,
+    blurb: "A one-time pack of 1,000 credits. Added to your balance; your plan and video length stay the same.",
+  },
+  {
+    id: "max-topup",
+    name: "Max Topup",
+    amountCents: 15000,
+    currency: "usd",
+    credits: 10000,
+    blurb: "A one-time pack of 10,000 credits. Added to your balance; your plan and video length stay the same.",
+    featured: true,
+  },
+];
+
+export function topup(id: string): Topup | undefined {
+  return TOPUPS.find((p) => p.id === id);
 }
 
 export function planForTier(tier: UserTier): Plan | undefined {

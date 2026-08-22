@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import { CreditReason } from "@prisma/client";
-import { PlanCards } from "@/components/site/PlanCards";
+import { PlanCards, TopupCards } from "@/components/site/PlanCards";
 import { currentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { stripeConfigured } from "@/lib/env";
-import { PLANS, formatDuration, maxDurationForTier, secondsFor } from "@/lib/pricing";
+import { PLANS, TOPUPS, formatDuration, maxDurationForTier, secondsFor } from "@/lib/pricing";
 
 export const metadata: Metadata = {
   title: "Credits",
@@ -104,6 +104,20 @@ export default async function BillingPage({
             plans={PLANS}
             signedIn
             currentTier={user.tier}
+            billingEnabled={stripeConfigured()}
+          />
+        </div>
+      </section>
+
+      <section className="mt-16">
+        <h2 className="text-xl font-semibold tracking-tight">Top up credits</h2>
+        <p className="mt-2 text-sm text-[var(--muted)]">
+          One-time packs. They add to your balance and do not change your plan.
+        </p>
+        <div className="mt-6">
+          <TopupCards
+            packs={TOPUPS}
+            signedIn
             billingEnabled={stripeConfigured()}
           />
         </div>

@@ -4,7 +4,7 @@ import { CreditReason, UserTier } from "@prisma/client";
 import { grantCredits } from "@/lib/credits";
 import { prisma } from "@/lib/db";
 import { env, stripeConfigured } from "@/lib/env";
-import { plan } from "@/lib/pricing";
+import { plan, topup } from "@/lib/pricing";
 import { stripe } from "@/lib/stripe";
 
 // Signature verification needs the exact bytes Stripe signed, so this route
@@ -93,8 +93,37 @@ async function handleCheckout(session: Stripe.Checkout.Session) {
   }
 
   const userId = session.metadata?.userId;
-  const chosen = plan(session.metadata?.planId ?? "");
+  const pack = topup(session.metadata?.planId ?? "");
   const credits = Number(session.metadata?.credits);
+
+  if (pack) {
+    if (!userId) {
+      console.error("stripe webhook: unusable topup metadata", {
+        sessionId: session.id,
+        metadata: session.metadata,
+      });
+      return NextResponse.json({ received: true, ignored: "bad metadata" });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!user) {
+      console.error("stripe webhook: paid topup for unknown user", {
+        sessionId: session.id,
+        userId,
+      });
+      return NextResponse.json({ received: true, ignored: "unknown user" });
+    }
+
+    // Catalog amount, not the metadata figure — same rule as checkout: the
+    // client may only name the pack. Do not touch tier or the subscription.
+    await grantCredits(user.id, pack.credits, CreditReason.PURCHASE, session.id);
+    return NextResponse.json({ received: true });
+  }
+
+  const chosen = plan(session.metadata?.planId ?? "");
 
   if (!userId || !chosen || !Number.isInteger(credits) || credits <= 0) {
     // Not retryable: this metadata is written by our own checkout route, so its

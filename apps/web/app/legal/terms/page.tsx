@@ -58,8 +58,9 @@ export default function TermsPage() {
         <h2>4. Credits and payment</h2>
         <ul>
           <li>
-            Credits are bought in one-off packs. There is no subscription and no
-            recurring charge.
+            Credits are bought as a monthly plan or as a one-off topup. Monthly
+            plans renew until you cancel. A topup is a single charge: it adds
+            credits to your balance and does not change your plan.
           </li>
           <li>
             Credits are <strong>reserved when a render starts</strong> and spent
@@ -123,12 +124,11 @@ export default function TermsPage() {
       </section>
 
       <section>
-        <h2>7. The underlying model</h2>
+        <h2>7. The generation engine</h2>
         <p>
-          The engine we present as ANT-1 runs on the open-weight Wan 2.2
-          checkpoints published by Wan-AI, used under the Apache License 2.0.
-          ANT-1 is our name for how we package and serve those weights; it is not
-          a claim of authorship over them.
+          Videos are produced by ANT-1, our generation engine. ANT-1 is our
+          name for the service we operate; it is not a claim that we authored
+          every component it uses.
         </p>
       </section>
 

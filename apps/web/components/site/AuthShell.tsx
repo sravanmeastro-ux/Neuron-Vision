@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { LogoMark } from "@/components/site/LogoMark";
 
 /**
  * Frame for the Clerk sign-in and sign-up widgets.
@@ -25,9 +26,7 @@ export function AuthShell({
         href="/"
         className="mb-8 flex items-center gap-2.5 transition-opacity hover:opacity-80"
       >
-        <span className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-cyan-400 to-violet-400 text-sm font-bold text-[#05060a]">
-          N
-        </span>
+        <LogoMark size={36} className="h-9 w-9" />
         <span className="text-base font-semibold tracking-tight">
           NeuronVision
         </span>

@@ -42,7 +42,7 @@ export function CreateJobForm({
 }: {
   models: ModelSpec[];
   creditBalance: number;
-  /** Plan ceiling: 30s on Starter/Creator, 1hr on Studio. */
+  /** Plan ceiling: 30s Starter, 2m Creator, 1hr Studio. */
   maxDurationSeconds: number;
   /** Populated by "generate again" from the gallery. */
   preset?: JobPreset;

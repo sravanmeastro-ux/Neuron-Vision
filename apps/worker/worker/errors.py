@@ -43,12 +43,35 @@ class OutOfMemoryError(TransientError):
     user_message = "The GPU ran out of memory. We'll retry this automatically."
 
 
+class CudaContextError(TransientError):
+    """The CUDA context is dead. Retrying in this process cannot recover it."""
+
+    user_message = "The GPU reset. We'll restart the renderer and try again."
+
+
 class ModelUnavailableError(TransientError):
     user_message = "The render service is starting up. We'll retry this automatically."
 
 
 class StageTimeoutError(TransientError):
     user_message = "This render took too long and was stopped. We'll retry it."
+
+
+def is_cuda_context_dead(exc: BaseException) -> bool:
+    """True when this process's CUDA context cannot run another kernel.
+
+    `device not ready` and the caching-allocator internal assert are what a
+    WDDM TDR or a previous poisoned kernel leave behind. Another attempt in the
+    same process fails immediately; the consumer has to exit so Docker starts
+    a clean one.
+    """
+    text = str(exc).lower()
+    return (
+        "device not ready" in text
+        or "cuda unknown error" in text
+        or "handles_.at(i)" in text
+        or ("internal assert failed" in text and "cuda" in text)
+    )
 
 
 def classify(exc: BaseException) -> PipelineError:
@@ -58,6 +81,8 @@ def classify(exc: BaseException) -> PipelineError:
     GPU slot, whereas wrongly refusing to retry a real blip costs the user their
     render.
     """
+    if is_cuda_context_dead(exc):
+        return CudaContextError(str(exc))
     if isinstance(exc, PipelineError):
         return exc
 

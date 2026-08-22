@@ -16,6 +16,7 @@ by Job.credits_settled so a reaper racing this code cannot double-refund.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import structlog
@@ -24,7 +25,7 @@ from .backends import GenerationRequest, get_backend
 from .config import settings
 from .credits import refund_credits, settle_credits
 from .db import ErrorKind, JobStatus, get_asset, get_job, session_scope
-from .errors import PipelineError, classify
+from .errors import CudaContextError, PipelineError, classify
 from .gpu import gpu_lock, unload
 from .stages.moderation import screen_image, screen_prompt
 from .stages.postprocess import cleanup_workspace, finalize, workspace_for
@@ -200,6 +201,8 @@ def run_pipeline(job_id: str) -> None:
         refund_credits(job_id, "input file missing")
 
     except BaseException as exc:  # noqa: BLE001 - every failure must settle credits
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         error = classify(exc)
         exhausted = attempt >= s.max_attempts
         permanent = error.kind == ErrorKind.PERMANENT
@@ -224,9 +227,30 @@ def run_pipeline(job_id: str) -> None:
                 JobStatus.QUEUED,
                 f"Attempt {attempt} failed, retrying: {error.user_message}",
             )
+            if isinstance(error, CudaContextError):
+                # Same-process retry cannot recover a dead CUDA context.
+                # Drop the in-flight RQ record, put the job back on the
+                # queue, then die so Docker starts a clean consumer.
+                log.error("cuda_context_dead_exiting", job_id=job_id)
+                try:
+                    unload()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    from .queue import requeue_started_job
+
+                    requeue_started_job(job_id, inputs.duration_seconds)
+                except Exception:  # noqa: BLE001
+                    log.exception("cuda_context_requeue_failed", job_id=job_id)
+                os._exit(1)
             raise
 
     finally:
-        # Free VRAM for whatever is next in the queue, even on the failure path.
-        unload()
+        # Keep the checkpoint resident when this process will take the next
+        # job (SimpleWorker). Unloading here is what made every 5s clip pay
+        # a 7 minute reload even after we stopped forking.
+        from .config import settings as load_settings
+
+        if not load_settings().resident_gpu_worker:
+            unload()
         cleanup_workspace(workdir)
